@@ -41,6 +41,14 @@ export async function createApp() {
     // Some Emby clients prefix /emby onto stream URLs whose base already ends in /emby; collapse the duplicates.
     rewriteUrl: request => (request.url || '/').replace(/^(?:\/emby)+(?=\/)/i, '/emby'),
   });
+  // Emby clients (e.g. SenPlayer marking an item played) POST an empty body with a JSON content type, which real Emby accepts.
+  const defaultJsonParser = app.getDefaultJsonParser('error', 'error');
+  app.removeContentTypeParser('application/json');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
+    const text = typeof body === 'string' ? body : body.toString('utf8');
+    if (text === '' && isEmbyPath(request.url)) return done(null, undefined);
+    defaultJsonParser(request, text, done);
+  });
   await app.register(fastifyWebsocket, { options: { maxPayload: 64 * 1024 } });
   app.addHook('onSend', async (_request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer');

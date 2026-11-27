@@ -437,8 +437,10 @@ export function registerEmbyRoutes(
     const expires = Date.now() + 6 * 60 * 60_000;
     for (const [id, grant] of playbackGrants) if (grant.expires <= Date.now()) playbackGrants.delete(id);
     const userId = request.account.id;
-    const mediaSources = playable.map((source, index) => {
+    const grantIds: string[] = [];
+    const allSources = playable.map((source, index) => {
       const mediaSourceId = randomBytes(16).toString('hex');
+      grantIds.push(mediaSourceId);
       playbackGrants.set(mediaSourceId, {
         mediaSourceId, itemId: requested.id, userId, sourceId: target.sourceId,
         path: source.src, type: source.type, title: source.title, expires, playSessionId, accessToken: identity.token,
@@ -450,7 +452,9 @@ export function registerEmbyRoutes(
       const streamUrl = `/Videos/${encodeURIComponent(requested.id)}/stream.${extension}?Static=true&MediaSourceId=${mediaSourceId}&PlaySessionId=${playSessionId}&api_key=${encodeURIComponent(identity.token)}`;
       const transcodeUrl = `/Videos/${encodeURIComponent(requested.id)}/master.m3u8?MediaSourceId=${mediaSourceId}&PlaySessionId=${playSessionId}&api_key=${encodeURIComponent(identity.token)}`;
       return {
-        Protocol: 'Http', Id: mediaSourceId, Path: streamUrl, Type: 'Default', Container: probe?.container || (hls ? 'hls' : 'mp4'),
+        // The primary source keeps the item id that item MediaSources advertised, so clients (e.g. SenPlayer)
+        // that re-query PlaybackInfo with that MediaSourceId find a match; streamGrant maps it to the grant.
+        Protocol: 'Http', Id: index === 0 ? requested.id : mediaSourceId, Path: streamUrl, Type: 'Default', Container: probe?.container || (hls ? 'hls' : 'mp4'),
         Name: source.title || `线路 ${index + 1}`, IsRemote: false, SupportsDirectPlay: true,
         SupportsDirectStream: true, SupportsTranscoding: true, SupportsProbing: true,
         DirectStreamUrl: streamUrl, TranscodingUrl: transcodeUrl,
@@ -462,8 +466,11 @@ export function registerEmbyRoutes(
     request.log.info({ itemId: requested.id, sourceId: target.sourceId, ...preparation, playable: playable.length,
       waitMs: elapsed(started, preparedAt), probeWaitMs: elapsed(preparedAt), probed: !!probes }, 'PlaybackInfo timings');
     for (const [key, id] of itemGrants) if (!playbackGrants.has(id)) itemGrants.delete(key);
-    itemGrants.set(`${userId}\0${requested.id}`, mediaSources[0]!.Id);
-    return { MediaSources: mediaSources, PlaySessionId: playSessionId };
+    itemGrants.set(`${userId}\0${requested.id}`, grantIds[0]!);
+    const query = request.query as Record<string, unknown>;
+    const wanted = typeof query.MediaSourceId === 'string' ? query.MediaSourceId : '';
+    const matching = wanted ? allSources.filter(source => source.Id === wanted) : [];
+    return { MediaSources: matching.length ? matching : allSources, PlaySessionId: playSessionId };
   }
 
   /** Resolve a stream grant; a MediaSourceId equal to the item id (from item MediaSources) negotiates one on demand. */
@@ -477,7 +484,8 @@ export function registerEmbyRoutes(
       const reusable = playbackGrants.get(itemGrants.get(key) || '');
       if (reusable && reusable.expires > Date.now()) mediaSourceId = reusable.mediaSourceId;
       else {
-        mediaSourceId = (await playbackInfo(request)).MediaSources[0]!.Id;
+        await playbackInfo(request);
+        mediaSourceId = itemGrants.get(key) || '';
       }
     }
     const grant = playbackGrants.get(mediaSourceId);

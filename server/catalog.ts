@@ -747,13 +747,6 @@ export class Catalog {
     for (const id of ids) statement.run(now, userId, id);
   }
 
-  resume(user: User, limit = 20): CatalogItem[] {
-    const allowed = new Set(user.role === 'admin' ? knownSourceIds() : user.sourceIds);
-    return (this.db.prepare(`SELECT media_items.* FROM user_item_data JOIN media_items ON media_items.id = user_item_data.itemId
-      WHERE user_item_data.userId = ? AND user_item_data.positionTicks > 0 AND user_item_data.played = 0 AND media_items.available = 1
-      ORDER BY user_item_data.lastPlayedAt DESC LIMIT ?`).all(user.id, limit) as unknown as CatalogItem[]).filter(item => allowed.has(item.sourceId));
-  }
-
   setSync(sourceId: string, state: 'idle' | 'scanning' | 'error', values: { scannedItems?: number; startedAt?: number | null; completedAt?: number | null; error?: string } = {}): void {
     const current = this.db.prepare('SELECT * FROM catalog_sync WHERE sourceId = ?').get(sourceId) as { scannedItems: number; lastStartedAt: number | null; lastCompletedAt: number | null; error: string } | undefined;
     this.db.prepare(`INSERT INTO catalog_sync VALUES (?, ?, ?, ?, ?, ?)

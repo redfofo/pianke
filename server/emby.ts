@@ -523,6 +523,34 @@ export function registerEmbyRoutes(
     return catalog.userData(userId, episodes[latest]!.id)?.played ? episodes[latest + 1] : episodes[latest];
   }
 
+  /**
+   * Titles the user is part-way through, most recent first: per series the episode to continue
+   * (including the next one after a finished episode), and with `includeMovies` unfinished movies.
+   * Clients such as SenPlayer and Hills build "Continue Watching" from Items/Resume alone, so a
+   * series whose latest episode just finished must stay there with its next episode.
+   */
+  function continueWatching(user: User, limit: number, includeMovies: boolean): CatalogItem[] {
+    const seen = new Set<string>();
+    const items: CatalogItem[] = [];
+    const recent = catalog.db.prepare(`SELECT itemId FROM user_item_data WHERE userId = ? AND (played = 1 OR positionTicks > 0)
+      ORDER BY COALESCE(lastPlayedAt, updatedAt) DESC LIMIT 500`).all(user.id) as { itemId: string }[];
+    for (const { itemId } of recent) {
+      if (items.length >= limit) break;
+      const item = catalog.get(itemId);
+      const series = item && catalog.findSeries(item);
+      if (!item || !series || seen.has(series.id) || !canAccessSource(user, series.sourceId)) continue;
+      seen.add(series.id);
+      if (series.type === 'Series') {
+        const next = nextEpisode(user.id, series, false);
+        if (next?.available) items.push(next);
+      } else if (includeMovies && item.available) {
+        const data = catalog.userData(user.id, item.id);
+        if (data && !data.played && data.positionTicks > 0) items.push(item);
+      }
+    }
+    return items;
+  }
+
   function syncLegacyProgress(userId: string, item: CatalogItem, positionTicks: number, runtimeTicks: number): void {
     const series = catalog.findSeries(item) || item;
     const episode = item.type === 'Episode' ? item : catalog.children(item.id).find(child => child.type === 'Episode') || item;
@@ -768,7 +796,7 @@ export function registerEmbyRoutes(
     app.get(`${prefix}/Users/:userId/Items/Resume`, async request => {
       if (!request.account || request.account.id !== (request.params as { userId: string }).userId) throw new ConfigError('User does not match access token', 403);
       const limit = Math.min(100, Math.max(1, Number((request.query as Record<string, unknown>).Limit || 20)));
-      const items = catalog.resume(request.account, limit);
+      const items = continueWatching(request.account, limit, true);
       return { Items: items.map(item => itemDto(catalog, request.account!, item)), TotalRecordCount: items.length };
     });
 
@@ -797,19 +825,7 @@ export function registerEmbyRoutes(
         items = [nextEpisode(request.account.id, series, true)].flatMap(item => item ? [item] : []);
         warmPlayback(request, items[0]);
       } else {
-        const seen = new Set<string>();
-        items = [];
-        const recent = catalog.db.prepare(`SELECT itemId FROM user_item_data WHERE userId = ? AND (played = 1 OR positionTicks > 0)
-          ORDER BY COALESCE(lastPlayedAt, updatedAt) DESC LIMIT 500`).all(request.account.id) as { itemId: string }[];
-        for (const { itemId } of recent) {
-          if (items.length >= start + limit) break;
-          const item = catalog.get(itemId);
-          const series = item && catalog.findSeries(item);
-          if (!series || series.type !== 'Series' || seen.has(series.id) || !canAccessSource(request.account, series.sourceId)) continue;
-          seen.add(series.id);
-          const next = nextEpisode(request.account.id, series, false);
-          if (next) items.push(next);
-        }
+        items = continueWatching(request.account, start + limit, false);
       }
       return { Items: items.slice(start, start + limit).map(item => itemDto(catalog, request.account!, item)), TotalRecordCount: items.length };
     });

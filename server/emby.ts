@@ -272,6 +272,7 @@ export function registerEmbyRoutes(
   let warmups = 0;
   const itemCounts = new Map<string, { value: Record<string, number>; expires: number }>();
   const activeSessions = new Map<string, ActiveSession>();
+  const mismatchedHeaderUsers = new Set<string>();
   const transcoder = new TranscodingManager(app.log);
   app.addHook('onClose', async () => transcoder.close());
 
@@ -288,7 +289,15 @@ export function registerEmbyRoutes(
       WHERE tokenHash = ?`).get(Catalog.tokenHash(identity.token)) as TokenRow | undefined;
     const user = row ? accounts.getUser(row.userId) : undefined;
     if (!user) return reply.code(401).send({ ErrorCode: 'Unauthorized', Message: 'Access token is invalid' });
-    if (identity.userId && identity.userId !== user.id) return reply.code(403).send({ ErrorCode: 'Forbidden', Message: 'User does not match access token' });
+    // The token decides the user, as on Emby. Some clients (e.g. Lenna) send UserId in a different
+    // format or a stale value; routes still check the userId in the path against the token's user.
+    if (identity.userId && identity.userId !== user.id) {
+      const key = `${identity.client}|${identity.userId}`;
+      if (!mismatchedHeaderUsers.has(key) && mismatchedHeaderUsers.size < 100) {
+        mismatchedHeaderUsers.add(key);
+        request.log.warn({ client: identity.client, headerUserId: identity.userId, tokenUserId: user.id }, 'Emby authorization UserId differs from access token user');
+      }
+    }
     request.account = user;
     catalog.db.prepare('UPDATE emby_tokens SET lastUsedAt = ? WHERE tokenHash = ?').run(Date.now(), Catalog.tokenHash(identity.token));
   });

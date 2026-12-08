@@ -84,6 +84,13 @@ test('accounts enforce provisioning, session boundaries and durable private libr
   assert.equal(views.statusCode, 200, views.body);
   assert.equal(views.json().TotalRecordCount, 8);
   assert.equal((await app.inject({ url: `/Users/${bob['x-account-id']}/Views`, headers: embyHeaders })).statusCode, 403);
+  // Lenna sends a UserId in the authorization header that differs from the token's user; the token wins.
+  for (const headerUserId of [String(alice['x-account-id']).toUpperCase(), String(bob['x-account-id'])]) {
+    const headers = { 'x-emby-authorization': `MediaBrowser Client="Lenna", Device="iPhone", DeviceId="lenna-test", Version="1.0.17", UserId="${headerUserId}", Token="${embyToken}"` };
+    const own = await app.inject({ url: `/emby/Users/${alice['x-account-id']}/Views`, headers });
+    assert.equal(own.statusCode, 200, own.body);
+    assert.equal((await app.inject({ url: `/emby/Users/${bob['x-account-id']}/Views`, headers })).statusCode, 403);
+  }
   // SenPlayer style: lowercase paths, token in the X-Emby-Token query parameter.
   assert.equal((await app.inject('/emby/system/info/public')).statusCode, 200);
   const lowercase = await app.inject(`/emby/users/${alice['x-account-id']}/views?X-Emby-Token=${embyToken}`);
